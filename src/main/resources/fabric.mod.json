@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "id": "phonon",
+  "version": "${version}",
+  "name": "Phonon",
+  "description": "Advanced client-side sound mixer, wildcard muter, spam throttler, OpenAL >100% volume booster, spatial base anchors, AFK raid passthrough, and fair-play visual audio cues.",
+  "authors": [
+    "kamionki"
+  ],
+  "contact": {
+    "sources": "https://github.com/kamionki/Phonon"
+  },
+  "license": "MIT",
+  "icon": "assets/phonon/icon.png",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "dev.kamionki.phonon.PhononClient"
+    ],
+    "modmenu": [
+      "dev.kamionki.phonon.compat.ModMenuIntegration"
+    ]
+  },
+  "mixins": [
+    "phonon.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  },
+  "suggests": {
+    "modmenu": ">=17.0.0"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.kamionki.phonon.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "ChannelMixin",
+    "SoundEngineMixin",
+    "SubtitleOverlayMixin",
+    "AbstractContainerScreenMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

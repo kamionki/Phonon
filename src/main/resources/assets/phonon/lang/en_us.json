@@ -1,0 +1,8 @@
+{
+  "category.phonon.general": "Phonon Sound Control",
+  "key.categories.phonon": "Phonon Sound Control",
+  "key.phonon.open_mixer": "Open Phonon Mixer",
+  "key.phonon.panic_silence": "Toggle Panic Silence",
+  "key.phonon.quick_muffle": "Quick-Muffle Nearest / Last Sound",
+  "phonon.screen.title": "Phonon Sound Mixer"
+}
