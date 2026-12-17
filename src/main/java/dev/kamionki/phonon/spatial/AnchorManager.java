@@ -102,13 +102,13 @@ public final class AnchorManager {
             String leftNames = oldList.stream().map(a -> a.name).collect(Collectors.joining(", "));
             message = Component.literal("Phonon: ")
                     .withStyle(ChatFormatting.AQUA)
-                    .append(Component.literal("Left anchor zone [" + leftNames + "] — base sound mutes lifted")
+                    .append(Component.literal("Left anchor [" + leftNames + "]")
                             .withStyle(ChatFormatting.GRAY));
         } else if (!newList.isEmpty()) {
             String enteredNames = newList.stream().map(a -> a.name).collect(Collectors.joining(", "));
             message = Component.literal("Phonon: ")
                     .withStyle(ChatFormatting.AQUA)
-                    .append(Component.literal("Active anchor [" + enteredNames + "]")
+                    .append(Component.literal("Entered anchor [" + enteredNames + "]")
                             .withStyle(ChatFormatting.GREEN));
         } else {
             return;

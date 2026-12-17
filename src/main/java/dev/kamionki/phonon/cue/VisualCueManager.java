@@ -75,14 +75,16 @@ public final class VisualCueManager {
             distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
 
             int baseAtten = 16;
+            float instanceVolume = 1.0f;
             try {
                 Sound resolvedSound = soundInstance.getSound();
                 if (resolvedSound != null) {
                     baseAtten = resolvedSound.getAttenuationDistance();
+                    instanceVolume = soundInstance.getVolume();
                 }
             } catch (RuntimeException ignored) {
             }
-            double vanillaAudibleRange = Math.max(1.0f, soundInstance.getVolume()) * (double) baseAtten;
+            double vanillaAudibleRange = Math.max(1.0f, instanceVolume) * (double) baseAtten;
             if (distance > vanillaAudibleRange) {
                 return;
             }

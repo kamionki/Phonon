@@ -22,6 +22,7 @@ import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
+import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -36,11 +37,11 @@ public final class PhononScreen extends Screen {
 
     public enum Tab {
         NEARBY("Nearby"),
-        RECENT("Recent (15s)"),
+        RECENT("Recent"),
         ALL("All Sounds"),
         WILDCARDS("Wildcards"),
-        ANCHORS("Anchors & Share"),
-        SETTINGS("AFK, Cues & UI");
+        ANCHORS("Anchors"),
+        SETTINGS("AFK & Cues");
 
         public final String title;
 
@@ -77,12 +78,16 @@ public final class PhononScreen extends Screen {
     private Tab currentTab;
     private boolean editingGlobalProfile = false;
     private CoordinateAnchor editingAnchorScope = null;
+    private CoordinateAnchor renamingAnchor = null;
 
     private int categoryIndex = 0;
     private boolean showBlacklisted = false;
     private String expandedDrawerKey = null;
     private double scrollOffset = 0.0;
     private int contentTotalHeight = 0;
+
+    private boolean draggingScrollbar = false;
+    private double scrollbarGrabOffsetY = 0.0;
 
     private EditBox searchBox;
     private EditBox patternInputBox;
@@ -92,6 +97,7 @@ public final class PhononScreen extends Screen {
     private final List<SliderBinding> sliderBindings = new ArrayList<>();
     private SliderBinding activeDraggedSlider = null;
 
+    private String pendingTooltip = null;
     private String statusBannerText = null;
     private boolean statusBannerError = false;
     private long statusBannerExpiresMs = 0L;
@@ -156,22 +162,36 @@ public final class PhononScreen extends Screen {
         }
         boolean showSearch = (currentTab == Tab.NEARBY || currentTab == Tab.RECENT || currentTab == Tab.ALL);
         boolean showWildcardAdder = (currentTab == Tab.WILDCARDS);
+        boolean showAnchorsInput = (currentTab == Tab.ANCHORS);
         boolean showSettingsAdder = (currentTab == Tab.SETTINGS);
 
         searchBox.setVisible(showSearch);
         searchBox.active = showSearch;
 
-        patternInputBox.setVisible(showWildcardAdder || showSettingsAdder);
-        patternInputBox.active = showWildcardAdder || showSettingsAdder;
+        patternInputBox.setVisible(showWildcardAdder || showAnchorsInput || showSettingsAdder);
+        patternInputBox.active = showWildcardAdder || showAnchorsInput || showSettingsAdder;
         if (showWildcardAdder) {
             patternInputBox.setX(panelX + 8);
             patternInputBox.setY(panelY + 52);
             patternInputBox.setWidth(240);
+            patternInputBox.setMaxLength(128);
             patternInputBox.setHint(Component.literal("e.g. minecraft:entity.zombie.* or custom:crate_*"));
+        } else if (showAnchorsInput) {
+            patternInputBox.setX(panelX + 8);
+            patternInputBox.setY(panelY + 52);
+            patternInputBox.setMaxLength(40);
+            if (renamingAnchor != null) {
+                patternInputBox.setWidth(210);
+                patternInputBox.setHint(Component.literal("Enter new anchor name..."));
+            } else {
+                patternInputBox.setWidth(148);
+                patternInputBox.setHint(Component.literal("New anchor name (optional)..."));
+            }
         } else if (showSettingsAdder) {
             patternInputBox.setX(panelX + 8);
             patternInputBox.setY(panelY + 52);
             patternInputBox.setWidth(185);
+            patternInputBox.setMaxLength(128);
             patternInputBox.setHint(Component.literal("Pattern (e.g. entity.tnt.primed)"));
         }
 
@@ -191,6 +211,7 @@ public final class PhononScreen extends Screen {
 
         this.clickZones.clear();
         this.sliderBindings.clear();
+        this.pendingTooltip = null;
 
         // Backdrop scrim & outer mixer frame
         g.fill(0, 0, this.width, this.height, theme.scrimBg());
@@ -217,14 +238,20 @@ public final class PhononScreen extends Screen {
 
         g.disableScissor();
 
-        // Scrollbar indicator
+        // Interactive click-and-drag scrollbar
         if (contentTotalHeight > viewH) {
-            int trackX = panelX + panelW - 6;
-            g.fill(trackX, listTop, trackX + 3, listBottom, theme.sliderTrack());
-            int thumbH = Math.max(16, Math.round((float) viewH * viewH / (float) contentTotalHeight));
-            double maxScroll = Math.max(1.0, contentTotalHeight - viewH);
-            int thumbY = listTop + (int) Math.round((scrollOffset / maxScroll) * (viewH - thumbH));
-            g.fill(trackX, thumbY, trackX + 3, thumbY + thumbH, theme.accent());
+            int trackX = panelX + panelW - 8;
+            int trackW = 5;
+            g.fill(trackX, listTop, trackX + trackW, listBottom, theme.sliderTrack());
+
+            int thumbH = computeScrollbarThumbHeight(viewH);
+            int thumbY = computeScrollbarThumbY(viewH, thumbH);
+            boolean barHovered = draggingScrollbar || isInsideScrollbarHitbox(mouseX, mouseY);
+            int thumbCol = barHovered ? theme.accentHover() : theme.accent();
+            g.fill(trackX, thumbY, trackX + trackW, thumbY + thumbH, thumbCol);
+            if (barHovered) {
+                g.renderOutline(trackX, listTop, trackW, viewH, theme.border());
+            }
         }
 
         // Status banner overlay if active
@@ -241,6 +268,16 @@ public final class PhononScreen extends Screen {
 
         // Render EditBoxes on top of header surface
         super.render(g, mouseX, mouseY, partialTick);
+
+        // Floating tooltip (e.g. Upload / Import Preset header icon)
+        if (pendingTooltip != null) {
+            int tw = font.width(pendingTooltip) + 10;
+            int tx = Mth.clamp(mouseX - tw / 2, 4, this.width - tw - 4);
+            int ty = Math.min(this.height - 18, mouseY + 14);
+            g.fill(tx, ty, tx + tw, ty + 14, theme.panelBg());
+            g.renderOutline(tx, ty, tw, 14, theme.accent());
+            g.drawString(font, pendingTooltip, tx + 5, ty + 3, theme.textPrimary(), false);
+        }
     }
 
     private void renderTopHeader(GuiGraphics g, PhononTheme theme, int mouseX, int mouseY) {
@@ -254,53 +291,63 @@ public final class PhononScreen extends Screen {
         int blockedPerSec = tel.getBlockedPerSecond(System.currentTimeMillis());
 
         String meterText = String.format("Channels: %d/%d | Blocked: %d/s", usedCh, maxCh, blockedPerSec);
-        int meterX = panelX + 56;
-        g.fill(meterX, panelY + 4, meterX + font.width(meterText) + 10, panelY + 18, theme.sliderTrack());
-        int barFill = Math.round(Mth.clamp((float) usedCh / (float) maxCh, 0.0f, 1.0f) * (font.width(meterText) + 8));
+        int meterX = panelX + 54;
+        int meterW = font.width(meterText) + 10;
+        g.fill(meterX, panelY + 4, meterX + meterW, panelY + 18, theme.sliderTrack());
+        int barFill = Math.round(Mth.clamp((float) usedCh / (float) maxCh, 0.0f, 1.0f) * (meterW - 2));
         g.fill(meterX + 1, panelY + 16, meterX + 1 + barFill, panelY + 17, usedCh > (maxCh * 0.8) ? theme.dangerRed() : theme.successGreen());
-        g.renderOutline(meterX, panelY + 4, font.width(meterText) + 10, 14, theme.border());
+        g.renderOutline(meterX, panelY + 4, meterW, 14, theme.border());
         g.drawString(font, meterText, meterX + 5, panelY + 7, theme.textSecondary(), false);
 
-        // Right-aligned header controls: Close, Theme, Panic Silence, Profile Target
+        // Right-aligned header controls: Close, Theme, Panic Mute, Upload/Import Icon, Profile Target
         int rx = panelX + panelW - 8;
 
         rx -= 18;
         registerZone(UiRect.drawButton(g, font, theme, rx, panelY + 4, 18, 14, "✕", mouseX, mouseY, false, 0),
                 false, btn -> onClose());
 
-        rx -= 44;
+        rx -= 42;
         String themeLabel = PhononClient.config().uiSettings.darkMode ? "Dark" : "Light";
-        registerZone(UiRect.drawButton(g, font, theme, rx, panelY + 4, 40, 14, themeLabel, mouseX, mouseY, false, 0),
+        registerZone(UiRect.drawButton(g, font, theme, rx, panelY + 4, 38, 14, themeLabel, mouseX, mouseY, false, 0),
                 false, btn -> {
                     PhononClient.config().uiSettings.darkMode = !PhononClient.config().uiSettings.darkMode;
                     PhononClient.onRuleOrSettingChanged();
                 });
 
-        rx -= 66;
+        rx -= 64;
         boolean panic = PhononClient.isPanicSilence();
         registerZone(UiRect.drawButton(
-                        g, font, theme, rx, panelY + 4, 62, 14,
+                        g, font, theme, rx, panelY + 4, 60, 14,
                         panic ? "PANIC ON" : "Panic Mute",
                         mouseX, mouseY, panic, panic ? theme.dangerRed() : 0),
                 false, btn -> PhononClient.togglePanicSilence(this.minecraft));
+
+        // Upload / Import Preset icon button directly to the left of Panic Mute
+        rx -= 22;
+        UiRect importRect = UiRect.drawUploadIconButton(g, theme, rx, panelY + 4, 18, 14, mouseX, mouseY);
+        if (importRect.contains(mouseX, mouseY)) {
+            this.pendingTooltip = "Import Preset from Clipboard (PHONON1:...)";
+        }
+        registerZone(importRect, false, btn -> importPresetFromClipboard());
 
         // Scope selector pill (Global vs Server vs Specific Anchor)
         String serverKey = PhononClient.activeServerKey();
         String scopeText;
         int scopeBorder = 0;
         if (editingAnchorScope != null) {
-            scopeText = "Anchor: " + truncate(editingAnchorScope.name, 14) + " (✕)";
+            scopeText = "Anchor: " + truncate(editingAnchorScope.name, 12) + " (✕)";
             scopeBorder = theme.successGreen();
         } else if (!editingGlobalProfile && serverKey != null) {
-            scopeText = "Server: " + truncate(ServerContextResolver.displayLabel(serverKey), 15);
+            scopeText = "Server: " + truncate(ServerContextResolver.displayLabel(serverKey), 13);
             scopeBorder = theme.accent();
         } else {
             scopeText = "Profile: Global";
         }
-        int sw = Math.min(140, font.width(scopeText) + 10);
-        rx -= (sw + 4);
-        if (rx > meterX + font.width(meterText) + 14) {
-            registerZone(UiRect.drawButton(g, font, theme, rx, panelY + 4, sw, 14, scopeText, mouseX, mouseY, false, scopeBorder),
+        int availW = rx - (meterX + meterW + 8);
+        if (availW >= 54) {
+            int sw = Math.min(availW, font.width(scopeText) + 10);
+            int sx = rx - sw - 4;
+            registerZone(UiRect.drawButton(g, font, theme, sx, panelY + 4, sw, 14, scopeText, mouseX, mouseY, false, scopeBorder),
                     false, btn -> {
                         if (editingAnchorScope != null) {
                             editingAnchorScope = null;
@@ -327,6 +374,12 @@ public final class PhononScreen extends Screen {
             boolean active = (this.currentTab == tab);
             UiRect rect = UiRect.drawButton(g, font, theme, tx, ty, tabW, 18, tab.title, mouseX, mouseY, active, 0);
             registerZone(rect, false, btn -> {
+                if (this.currentTab != tab) {
+                    this.renamingAnchor = null;
+                    if (patternInputBox != null) {
+                        patternInputBox.setValue("");
+                    }
+                }
                 this.currentTab = tab;
                 this.scrollOffset = 0.0;
                 this.expandedDrawerKey = null;
@@ -383,17 +436,21 @@ public final class PhononScreen extends Screen {
                         });
             }
         } else if (currentTab == Tab.ANCHORS) {
-            int bx = panelX + 8;
-            registerZone(UiRect.drawButton(g, font, theme, bx, ty, 128, 16, "+ Anchor at My Position", mouseX, mouseY, true, 0),
-                    false, btn -> createAnchorAtPlayer());
-            bx += 132;
+            if (renamingAnchor != null) {
+                int bx = panelX + 222;
+                registerZone(UiRect.drawButton(g, font, theme, bx, ty, 72, 16, "Save Name", mouseX, mouseY, true, 0),
+                        false, btn -> commitAnchorRename());
+                registerZone(UiRect.drawButton(g, font, theme, bx + 76, ty, 58, 16, "Cancel", mouseX, mouseY, false, 0),
+                        false, btn -> cancelAnchorRename());
+            } else {
+                int bx = panelX + 160;
+                registerZone(UiRect.drawButton(g, font, theme, bx, ty, 128, 16, "+ Anchor at My Position", mouseX, mouseY, true, 0),
+                        false, btn -> createAnchorAtPlayer());
+                bx += 132;
 
-            registerZone(UiRect.drawButton(g, font, theme, bx, ty, 118, 16, "Copy Server Preset", mouseX, mouseY, false, 0),
-                    false, btn -> copyServerBundleToClipboard());
-            bx += 122;
-
-            registerZone(UiRect.drawButton(g, font, theme, bx, ty, 134, 16, "Import Preset (Clipboard)", mouseX, mouseY, false, theme.accent()),
-                    false, btn -> importPresetFromClipboard());
+                registerZone(UiRect.drawButton(g, font, theme, bx, ty, 118, 16, "Copy Server Preset", mouseX, mouseY, false, 0),
+                        false, btn -> copyServerBundleToClipboard());
+            }
         } else if (currentTab == Tab.SETTINGS) {
             int bx = panelX + 305;
             registerZone(UiRect.drawButton(g, font, theme, bx, ty, 78, 16, "+ Passthrough", mouseX, mouseY, false, 0),
@@ -410,7 +467,7 @@ public final class PhononScreen extends Screen {
         if (rows.isEmpty()) {
             contentTotalHeight = viewH;
             String emptyHint = switch (currentTab) {
-                case NEARBY -> "No active or nearby sounds right now. Move around or check 'Recent (15s)' / 'All Sounds'.";
+                case NEARBY -> "No active or nearby sounds right now. Move around or check 'Recent' / 'All Sounds'.";
                 case RECENT -> "No sounds played in the last 15 seconds.";
                 case WILDCARDS -> "No wildcard or custom rules yet. Enter a glob like 'entity.zombie.*' above!";
                 default -> "No sounds matched your search / category filter.";
@@ -440,14 +497,13 @@ public final class PhononScreen extends Screen {
 
         int curY = listTop + 2 - (int) Math.round(scrollOffset);
         int rowX = panelX + 8;
-        int rowW = panelW - 20;
+        int rowW = panelW - 22;
 
         for (int idx = 0; idx < rows.size(); idx++) {
             DisplayRow row = rows.get(idx);
             boolean drawerOpen = row.key.equals(expandedDrawerKey);
             int itemSpan = rowH + (drawerOpen ? (drawerH + gap) : 0);
 
-            // Virtualized culling: skip off-screen rows cleanly
             if (curY + itemSpan >= listTop && curY <= listBottom) {
                 SoundRule explicitRule = row.wildcard ? wildcardMap.get(row.key) : exactMap.get(row.key);
                 SoundDecision liveDecision = row.wildcard ? null : PhononClient.ruleEngine().evaluate(row.key);
@@ -465,7 +521,6 @@ public final class PhononScreen extends Screen {
                     g.fill(rowX, curY, rowX + 2, curY + rowH, displayVol <= 0.001f ? theme.dangerRed() : theme.accent());
                 }
 
-                // Layout left/right configurable Mute + Preview buttons, ID label, Slider, and Gear Drawer toggle
                 int muteX;
                 int prevX;
                 int labelX;
@@ -500,7 +555,7 @@ public final class PhononScreen extends Screen {
                     registerZone(prevRect, true, btn -> PhononClient.previewSound(row.key));
                 }
 
-                // Sound ID (namespace dimmed + path primary) & nearby/recent/rule badges
+                // Sound ID & badges
                 int maxTextW = Math.max(40, sliderX - labelX - 6);
                 renderSoundIdentifierAndBadges(g, theme, row, explicitRule, labelX, curY + 7, maxTextW);
 
@@ -523,7 +578,6 @@ public final class PhononScreen extends Screen {
                         expandedDrawerKey = drawerOpen ? null : row.key
                 );
 
-                // Inline expanded drawer for Throttling, Polyphony, Pitch Softening, Anchor Tag, Wildcard Group & Blacklist
                 if (drawerOpen) {
                     int dy = curY + rowH + gap;
                     renderInlineRuleDrawer(g, theme, row, explicitRule != null ? explicitRule : SoundRule.DEFAULT, rowX, dy, rowW, drawerH, mouseX, mouseY);
@@ -600,7 +654,6 @@ public final class PhononScreen extends Screen {
         int r1Y = y + 3;
         int r2Y = y + 20;
 
-        // Row 1: Rate-Limiting Cooldown, Polyphony Max Overlap, Pitch Softening Max Pitch, Pitch Shift
         String cdText = rule.cooldownMs() == 0 ? "Rate: Off" : ("Rate: " + rule.cooldownMs() + "ms");
         registerZone(UiRect.drawButton(g, font, theme, bx, r1Y, 82, 14, cdText, mouseX, mouseY, rule.cooldownMs() > 0, 0),
                 true, btn -> updateRule(row.key, row.wildcard, r -> r.withCooldownMs(cycleInt(COOLDOWN_PRESETS, r.cooldownMs(), btn == 1))));
@@ -626,7 +679,6 @@ public final class PhononScreen extends Screen {
                     return r.withPitchBounds(r.minPitch(), r.maxPitch(), nextShift);
                 }));
 
-        // Row 2: "Any Anchor" Toggle, Quick Group Wildcard Creator, GUI Blacklist, Reset/Delete Rule
         int bx2 = x + 8;
         if (editingAnchorScope == null) {
             String ancText = rule.onlyInAnyAnchor() ? "In Anchors Only: YES" : "In Anchors Only: NO";
@@ -659,7 +711,6 @@ public final class PhononScreen extends Screen {
                         }
                         PhononClient.onRuleOrSettingChanged();
                     });
-            bx2 += 72;
         }
 
         registerZone(UiRect.drawButton(g, font, theme, x + w - 58, r2Y, 52, 14, row.wildcard ? "Delete" : "Reset", mouseX, mouseY, false, theme.dangerRed()),
@@ -690,7 +741,7 @@ public final class PhononScreen extends Screen {
         if (anchors.isEmpty()) {
             contentTotalHeight = viewH;
             g.drawCenteredString(font, "No Coordinate Anchors on '" + serverKey + "' yet.", panelX + panelW / 2, listTop + 28, theme.textSecondary());
-            g.drawCenteredString(font, "Stand inside your base/grinder and click '+ Anchor at My Position' or 'Import Preset'.", panelX + panelW / 2, listTop + 42, theme.textMuted());
+            g.drawCenteredString(font, "Click '+ Anchor at My Position' above, or click the Upload icon (↑) to import a preset.", panelX + panelW / 2, listTop + 42, theme.textMuted());
             return;
         }
 
@@ -701,7 +752,7 @@ public final class PhononScreen extends Screen {
 
         int curY = listTop + 4 - (int) Math.round(scrollOffset);
         int cardX = panelX + 8;
-        int cardW = panelW - 20;
+        int cardW = panelW - 22;
 
         List<CoordinateAnchor> activeNow = PhononClient.anchorManager().activeAnchors();
 
@@ -709,27 +760,39 @@ public final class PhononScreen extends Screen {
             CoordinateAnchor anchor = anchors.get(i);
             if (curY + cardH >= listTop && curY <= listBottom) {
                 boolean playerInside = activeNow.stream().anyMatch(a -> a.id.equals(anchor.id));
-                g.fill(cardX, curY, cardX + cardW, curY + cardH, theme.rowBg());
-                g.renderOutline(cardX, curY, cardW, cardH, playerInside ? theme.successGreen() : theme.border());
+                boolean isRenamingThis = (renamingAnchor == anchor);
 
-                String title = anchor.name + (playerInside ? "  [INSIDE ZONE]" : "");
+                g.fill(cardX, curY, cardX + cardW, curY + cardH, theme.rowBg());
+                int outlineColor = isRenamingThis
+                        ? theme.accent()
+                        : (playerInside ? theme.successGreen() : theme.border());
+                g.renderOutline(cardX, curY, cardW, cardH, outlineColor);
+
+                String title = anchor.name + (playerInside ? "  [ACTIVE]" : "") + (isRenamingThis ? "  (Renaming...)" : "");
                 g.drawString(font, title, cardX + 6, curY + 5, playerInside ? theme.successGreen() : theme.textPrimary(), false);
 
                 String coords = String.format("(%d, %d, %d) • %s", anchor.x, anchor.y, anchor.z, anchor.dimension);
                 g.drawString(font, coords, cardX + 6, curY + 16, theme.textMuted(), false);
 
-                // Top-right Copy Code & Delete
+                // Top-right: Rename, Copy Code, Delete
+                registerZone(UiRect.drawButton(g, font, theme, cardX + cardW - 140, curY + 4, 50, 14, "Rename", mouseX, mouseY, isRenamingThis, 0),
+                        true, btn -> beginAnchorRename(anchor));
+
                 registerZone(UiRect.drawButton(g, font, theme, cardX + cardW - 86, curY + 4, 62, 14, "Copy Code", mouseX, mouseY, false, 0),
                         true, btn -> {
                             String code = PresetCodec.encodeAnchor(anchor);
                             Minecraft.getInstance().keyboardHandler.setClipboard(code);
                             showBanner("Copied Anchor PHONON1 preset code to clipboard!", false);
                         });
+
                 registerZone(UiRect.drawButton(g, font, theme, cardX + cardW - 20, curY + 4, 16, 14, "✕", mouseX, mouseY, false, theme.dangerRed()),
                         true, btn -> {
                             anchors.remove(anchor);
                             if (editingAnchorScope == anchor) {
                                 editingAnchorScope = null;
+                            }
+                            if (renamingAnchor == anchor) {
+                                cancelAnchorRename();
                             }
                             PhononClient.anchorManager().updatePlayerPosition(this.minecraft, PhononClient.config(), serverKey, false);
                             PhononClient.onRuleOrSettingChanged();
@@ -786,13 +849,14 @@ public final class PhononScreen extends Screen {
                 bx += 80;
 
                 int ruleCount = anchor.sounds.size() + anchor.wildcards.size();
-                registerZone(UiRect.drawButton(g, font, theme, bx, by, Math.max(76, cardX + cardW - bx - 4), 14, "Edit Mutes (" + ruleCount + ")", mouseX, mouseY, false, theme.successGreen()),
+                registerZone(UiRect.drawButton(g, font, theme, bx, by, Math.max(74, cardX + cardW - bx - 4), 14, "Edit Rules (" + ruleCount + ")", mouseX, mouseY, false, theme.successGreen()),
                         true, btn -> {
+                            renamingAnchor = null;
                             editingAnchorScope = anchor;
                             currentTab = Tab.NEARBY;
                             scrollOffset = 0.0;
                             syncEditBoxVisibility();
-                            showBanner("Now editing mutes for Anchor '" + anchor.name + "'", false);
+                            showBanner("Now editing sound rules for Anchor '" + anchor.name + "'", false);
                         });
             }
             curY += cardH + gap;
@@ -805,11 +869,10 @@ public final class PhononScreen extends Screen {
         int viewH = Math.max(10, listBottom - listTop);
 
         int x = panelX + 8;
-        int w = panelW - 20;
+        int w = panelW - 22;
         int curY = listTop + 4 - (int) Math.round(scrollOffset);
         int startY = curY;
 
-        // Section 1: UI & General Preferences
         g.drawString(font, "UI & Mixer Ergonomics", x + 2, curY, theme.accent(), false);
         curY += 12;
 
@@ -845,7 +908,7 @@ public final class PhononScreen extends Screen {
                 });
         curY += 19;
 
-        String alertText = "Anchor Leave/Enter Alert: " + ui.anchorAlertMode.name();
+        String alertText = "Anchor Enter/Leave Alert: " + ui.anchorAlertMode.name();
         registerZone(UiRect.drawButton(g, font, theme, x, curY, halfW, 16, alertText, mouseX, mouseY, ui.anchorAlertMode != UiSettings.AnchorAlertMode.OFF, 0),
                 true, btn -> {
                     ui.anchorAlertMode = ui.anchorAlertMode.next();
@@ -860,7 +923,6 @@ public final class PhononScreen extends Screen {
                 });
         curY += 24;
 
-        // Section 2: Fair-Play Audio-to-Visual Cues
         g.drawString(font, "Audio-to-Visual Cue Highlights (Fair-Play Audible Range)", x + 2, curY, theme.accent(), false);
         curY += 12;
 
@@ -902,7 +964,6 @@ public final class PhononScreen extends Screen {
         }
         curY += 6;
 
-        // Section 3: Unfocused AFK Raid Passthrough Whitelist
         g.drawString(font, "AFK Raid Passthrough Whitelist (Plays at full volume when unfocused)", x + 2, curY, theme.accent(), false);
         curY += 12;
 
@@ -1060,6 +1121,47 @@ public final class PhononScreen extends Screen {
         PhononClient.onRuleOrSettingChanged();
     }
 
+    private void beginAnchorRename(CoordinateAnchor anchor) {
+        this.renamingAnchor = anchor;
+        syncEditBoxVisibility();
+        if (patternInputBox != null) {
+            patternInputBox.setValue(anchor.name);
+            patternInputBox.moveCursorToEnd(false);
+            this.setFocused(patternInputBox);
+            patternInputBox.setFocused(true);
+        }
+    }
+
+    private void commitAnchorRename() {
+        if (renamingAnchor == null) {
+            return;
+        }
+        String newName = patternInputBox != null ? patternInputBox.getValue().trim() : "";
+        if (newName.isEmpty()) {
+            showBanner("Anchor name cannot be empty.", true);
+            return;
+        }
+        renamingAnchor.name = newName;
+        String savedName = newName;
+        renamingAnchor = null;
+        if (patternInputBox != null) {
+            patternInputBox.setValue("");
+            patternInputBox.setFocused(false);
+        }
+        syncEditBoxVisibility();
+        PhononClient.onRuleOrSettingChanged();
+        showBanner("Renamed anchor to '" + savedName + "'.", false);
+    }
+
+    private void cancelAnchorRename() {
+        this.renamingAnchor = null;
+        if (patternInputBox != null) {
+            patternInputBox.setValue("");
+            patternInputBox.setFocused(false);
+        }
+        syncEditBoxVisibility();
+    }
+
     private void createAnchorAtPlayer() {
         if (this.minecraft == null || this.minecraft.player == null || this.minecraft.level == null) {
             showBanner("Must be in a world to create an Anchor at your position.", true);
@@ -1074,11 +1176,19 @@ public final class PhononScreen extends Screen {
         int px = this.minecraft.player.getBlockX();
         int py = this.minecraft.player.getBlockY();
         int pz = this.minecraft.player.getBlockZ();
-        String name = "Base #" + (profile.anchors.size() + 1);
+
+        String customName = (patternInputBox != null && patternInputBox.isVisible())
+                ? patternInputBox.getValue().trim()
+                : "";
+        String name = customName.isEmpty() ? ("Anchor #" + (profile.anchors.size() + 1)) : customName;
 
         CoordinateAnchor anchor = new CoordinateAnchor(name, dim, px, py, pz, 32, true);
         anchor.previewWireframe = true;
         profile.anchors.add(anchor);
+
+        if (patternInputBox != null) {
+            patternInputBox.setValue("");
+        }
 
         PhononClient.anchorManager().updatePlayerPosition(this.minecraft, PhononClient.config(), serverKey, false);
         PhononClient.onRuleOrSettingChanged();
@@ -1100,7 +1210,7 @@ public final class PhononScreen extends Screen {
     private void importPresetFromClipboard() {
         String serverKey = PhononClient.activeServerKey();
         if (serverKey == null) {
-            showBanner("Join a server or world before importing a team preset.", true);
+            showBanner("Join a server or world before importing a preset.", true);
             return;
         }
         String clip = Minecraft.getInstance().keyboardHandler.getClipboard();
@@ -1160,12 +1270,26 @@ public final class PhononScreen extends Screen {
         double my = event.y();
         int button = event.button();
 
-        // Check volume sliders inside the scrollable viewport first
+        // 1. Check click-and-drag / click-to-jump scrollbar first
+        int viewH = Math.max(10, listBottom - listTop);
+        if (button == 0 && contentTotalHeight > viewH && isInsideScrollbarHitbox(mx, my)) {
+            int thumbH = computeScrollbarThumbHeight(viewH);
+            int thumbY = computeScrollbarThumbY(viewH, thumbH);
+            if (my >= thumbY && my <= (thumbY + thumbH)) {
+                this.scrollbarGrabOffsetY = my - thumbY;
+            } else {
+                this.scrollbarGrabOffsetY = thumbH / 2.0;
+                updateScrollFromMouseY(my, viewH, thumbH);
+            }
+            this.draggingScrollbar = true;
+            return true;
+        }
+
+        // 2. Check volume sliders inside the scrollable viewport
         if (my >= listTop && my <= listBottom) {
             for (SliderBinding sb : sliderBindings) {
                 if (sb.rect.contains(mx, my)) {
                     if (button == 1) {
-                        // Right-click resets slider cleanly to 100% unity gain
                         setSliderVolume(sb.key, sb.wildcard, 1.0f);
                         return true;
                     }
@@ -1178,6 +1302,7 @@ public final class PhononScreen extends Screen {
             }
         }
 
+        // 3. Check registered buttons
         for (int i = clickZones.size() - 1; i >= 0; i--) {
             ClickZone zone = clickZones.get(i);
             if (zone.clippedToViewport && (my < listTop || my > listBottom)) {
@@ -1194,6 +1319,14 @@ public final class PhononScreen extends Screen {
 
     @Override
     public boolean mouseDragged(MouseButtonEvent event, double dragX, double dragY) {
+        if (draggingScrollbar && event.button() == 0) {
+            int viewH = Math.max(10, listBottom - listTop);
+            if (contentTotalHeight > viewH) {
+                int thumbH = computeScrollbarThumbHeight(viewH);
+                updateScrollFromMouseY(event.y(), viewH, thumbH);
+            }
+            return true;
+        }
         if (activeDraggedSlider != null && event.button() == 0) {
             UiRect r = activeDraggedSlider.rect;
             setSliderVolume(activeDraggedSlider.key, activeDraggedSlider.wildcard, UiRect.mouseToVolume(event.x(), r.x(), r.w()));
@@ -1204,6 +1337,10 @@ public final class PhononScreen extends Screen {
 
     @Override
     public boolean mouseReleased(MouseButtonEvent event) {
+        if (draggingScrollbar && event.button() == 0) {
+            draggingScrollbar = false;
+            return true;
+        }
         if (activeDraggedSlider != null && event.button() == 0) {
             activeDraggedSlider = null;
             return true;
@@ -1224,6 +1361,16 @@ public final class PhononScreen extends Screen {
 
     @Override
     public boolean keyPressed(KeyEvent event) {
+        if (renamingAnchor != null && event != null) {
+            if (event.key() == GLFW.GLFW_KEY_ENTER || event.key() == GLFW.GLFW_KEY_KP_ENTER) {
+                commitAnchorRename();
+                return true;
+            }
+            if (event.key() == GLFW.GLFW_KEY_ESCAPE) {
+                cancelAnchorRename();
+                return true;
+            }
+        }
         return super.keyPressed(event);
     }
 
@@ -1243,6 +1390,7 @@ public final class PhononScreen extends Screen {
     @Override
     public void removed() {
         activeDraggedSlider = null;
+        draggingScrollbar = false;
         PhononClient.configManager().saveNow();
         super.removed();
     }
@@ -1250,6 +1398,31 @@ public final class PhononScreen extends Screen {
     @Override
     public boolean isPauseScreen() {
         return false;
+    }
+
+    private boolean isInsideScrollbarHitbox(double mx, double my) {
+        int hitLeft = panelX + panelW - 11;
+        int hitRight = panelX + panelW - 1;
+        return mx >= hitLeft && mx <= hitRight && my >= listTop && my <= listBottom;
+    }
+
+    private int computeScrollbarThumbHeight(int viewH) {
+        return Math.max(18, Math.min(viewH, Math.round((float) viewH * viewH / (float) Math.max(1, contentTotalHeight))));
+    }
+
+    private int computeScrollbarThumbY(int viewH, int thumbH) {
+        double maxScroll = Math.max(1.0, contentTotalHeight - viewH);
+        double ratio = Mth.clamp(scrollOffset / maxScroll, 0.0, 1.0);
+        return listTop + (int) Math.round(ratio * Math.max(0, viewH - thumbH));
+    }
+
+    private void updateScrollFromMouseY(double mouseY, int viewH, int thumbH) {
+        int trackTravel = Math.max(1, viewH - thumbH);
+        double thumbTop = (mouseY - listTop) - scrollbarGrabOffsetY;
+        double ratio = Mth.clamp(thumbTop / (double) trackTravel, 0.0, 1.0);
+        double maxScroll = Math.max(0.0, contentTotalHeight - viewH);
+        this.scrollOffset = ratio * maxScroll;
+        clampScroll(viewH);
     }
 
     private void registerZone(UiRect rect, boolean clippedToViewport, IntConsumer action) {

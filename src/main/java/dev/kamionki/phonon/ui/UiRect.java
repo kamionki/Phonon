@@ -43,10 +43,51 @@ public record UiRect(int x, int y, int w, int h) {
         g.fill(x, y, x + w, y + h, bg);
         g.renderOutline(x, y, w, h, border);
 
-        int tw = font.width(label);
+        String displayLabel = fitText(font, label, Math.max(4, w - 4));
+        int tw = font.width(displayLabel);
         int tx = x + Math.max(2, (w - tw) / 2);
         int ty = y + (h - 8) / 2;
-        g.drawString(font, label, tx, ty, textCol, false);
+        g.drawString(font, displayLabel, tx, ty, textCol, false);
+        return rect;
+    }
+
+    /**
+     * Draws a compact button with a crisp pixel-aligned Upload / Import vector glyph.
+     */
+    public static UiRect drawUploadIconButton(
+            GuiGraphics g,
+            PhononTheme theme,
+            int x,
+            int y,
+            int w,
+            int h,
+            int mouseX,
+            int mouseY
+    ) {
+        UiRect rect = new UiRect(x, y, w, h);
+        boolean hovered = rect.contains(mouseX, mouseY);
+        int bg = hovered ? theme.buttonHoverBg() : theme.buttonBg();
+        int border = hovered ? theme.accent() : theme.border();
+        int iconCol = hovered ? theme.accent() : theme.textPrimary();
+
+        g.fill(x, y, x + w, y + h, bg);
+        g.renderOutline(x, y, w, h, border);
+
+        int cx = x + w / 2;
+        int topY = y + 2;
+
+        // Upward arrow head + stem
+        g.fill(cx - 1, topY, cx + 1, topY + 1, iconCol);
+        g.fill(cx - 2, topY + 1, cx + 2, topY + 2, iconCol);
+        g.fill(cx - 3, topY + 2, cx + 3, topY + 3, iconCol);
+        g.fill(cx - 1, topY + 3, cx + 1, topY + 7, iconCol);
+
+        // Bottom tray U-bracket
+        int trayY = y + h - 3;
+        g.fill(cx - 4, trayY - 2, cx - 3, trayY + 1, iconCol);
+        g.fill(cx + 3, trayY - 2, cx + 4, trayY + 1, iconCol);
+        g.fill(cx - 4, trayY, cx + 4, trayY + 1, iconCol);
+
         return rect;
     }
 
@@ -73,12 +114,10 @@ public record UiRect(int x, int y, int w, int h) {
         int halfW = (w - 2) / 2; // 100% center mark
 
         if (volume <= 0.001f) {
-            // Muted empty track with subtle red tint line
             g.fill(x + 1, y + h - 2, x + w - 1, y + h - 1, theme.dangerRed());
         } else if (volume <= 1.001f) {
             g.fill(x + 1, y + 1, x + 1 + fillW, y + h - 1, theme.accent());
         } else {
-            // 0..100% in Sonic Blue, >100%..200% in Studio Gain Amber
             g.fill(x + 1, y + 1, x + 1 + halfW, y + h - 1, theme.accent());
             g.fill(x + 1 + halfW, y + 1, x + 1 + fillW, y + h - 1, theme.boostAmber());
         }
@@ -110,10 +149,20 @@ public record UiRect(int x, int y, int w, int h) {
     public static float mouseToVolume(double mouseX, int sliderX, int sliderW) {
         double ratio = (mouseX - (sliderX + 1)) / Math.max(1.0, (sliderW - 2));
         float raw = (float) Mth.clamp(ratio, 0.0, 1.0) * SoundRule.MAX_VOLUME;
-        // Gentle magnetic snap right around 100% unity gain
         if (Math.abs(raw - 1.0f) < 0.03f) {
             return 1.0f;
         }
         return Math.round(raw * 100.0f) / 100.0f;
+    }
+
+    private static String fitText(Font font, String text, int maxWidth) {
+        if (text == null || text.isEmpty() || font.width(text) <= maxWidth) {
+            return text == null ? "" : text;
+        }
+        int ellipsisW = font.width("…");
+        if (maxWidth <= ellipsisW) {
+            return font.plainSubstrByWidth(text, maxWidth);
+        }
+        return font.plainSubstrByWidth(text, maxWidth - ellipsisW) + "…";
     }
 }

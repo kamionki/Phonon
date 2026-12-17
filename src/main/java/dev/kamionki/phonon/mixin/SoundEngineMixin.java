@@ -90,7 +90,24 @@ public abstract class SoundEngineMixin implements PhononSoundEngineAccess {
         }
     }
 
-    @Inject(method = "play", at = @At("HEAD"), cancellable = true)
+    @Inject(method = "play", at = @At("HEAD"))
+    private void phonon$catalogSoundIdAtHead(SoundInstance soundInstance, CallbackInfoReturnable<SoundEngine.PlayResult> cir) {
+        if (soundInstance == null || !PhononClient.isInitialized()) {
+            return;
+        }
+        if (soundInstance.getIdentifier() != null) {
+            PhononClient.telemetry().registerCatalogSounds(java.util.List.of(soundInstance.getIdentifier().toString()));
+        }
+    }
+
+    @Inject(
+            method = "play",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/client/resources/sounds/SoundInstance;getVolume()F"
+            ),
+            cancellable = true
+    )
     private void phonon$prePlayGatekeeper(SoundInstance soundInstance, CallbackInfoReturnable<SoundEngine.PlayResult> cir) {
         if (soundInstance == null || !PhononClient.isInitialized()) {
             return;
@@ -109,7 +126,7 @@ public abstract class SoundEngineMixin implements PhononSoundEngineAccess {
         double dist = computeDistanceToPlayer(client, soundInstance);
         String catName = soundInstance.getSource() != null ? soundInstance.getSource().getName() : "master";
 
-        // 1. Trigger Fair-Play Audio-to-Visual Cues (even if the user muted the audio itself!)
+        // 1. Trigger Fair-Play Audio-to-Visual Cues (soundInstance.resolve() has already run, so sound is non-null!)
         PhononClient.visualCueManager().onSoundTriggered(client, soundInstance, soundId, nowMs);
 
         // 2. Evaluate 6-Tier RuleEngine
@@ -191,7 +208,7 @@ public abstract class SoundEngineMixin implements PhononSoundEngineAccess {
         for (Map.Entry<SoundInstance, ChannelAccess.ChannelHandle> entry : this.instanceToChannel.entrySet()) {
             SoundInstance soundInstance = entry.getKey();
             ChannelAccess.ChannelHandle handle = entry.getValue();
-            if (soundInstance == null || handle == null || handle.isStopped()) {
+            if (soundInstance == null || handle == null || handle.isStopped() || soundInstance.getSound() == null) {
                 continue;
             }
             float newVol = this.calculateVolume(soundInstance);
