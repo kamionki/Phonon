@@ -89,6 +89,10 @@ public final class PhononScreen extends Screen {
     private boolean draggingScrollbar = false;
     private double scrollbarGrabOffsetY = 0.0;
 
+    private List<DisplayRow> frozenLiveRows = null;
+    private Tab frozenLiveTab = null;
+    private boolean listOrderFrozen = false;
+
     private EditBox searchBox;
     private EditBox patternInputBox;
     private EditBox auxLabelInputBox;
@@ -139,7 +143,10 @@ public final class PhononScreen extends Screen {
         this.searchBox.setMaxLength(128);
         this.searchBox.setHint(Component.literal("Search sound ID or mod..."));
         this.searchBox.setValue(prevSearch);
-        this.searchBox.setResponder(v -> this.scrollOffset = 0.0);
+        this.searchBox.setResponder(v -> {
+            this.scrollOffset = 0.0;
+            clearFrozenRows();
+        });
         this.addRenderableWidget(this.searchBox);
 
         this.patternInputBox = new EditBox(this.font, panelX + 8, panelY + 52, 210, 16, Component.literal("Pattern"));
@@ -383,6 +390,7 @@ public final class PhononScreen extends Screen {
                 this.currentTab = tab;
                 this.scrollOffset = 0.0;
                 this.expandedDrawerKey = null;
+                clearFrozenRows();
                 syncEditBoxVisibility();
             });
             tx += tabW + gap;
@@ -403,6 +411,7 @@ public final class PhononScreen extends Screen {
                             categoryIndex = (categoryIndex + 1) % CATEGORIES.length;
                         }
                         scrollOffset = 0.0;
+                        clearFrozenRows();
                     });
             bx += 92;
 
@@ -421,6 +430,11 @@ public final class PhononScreen extends Screen {
                         : "Outside Anchors";
                 g.drawString(font, anchorInfo, bx + 4, ty + 4,
                         insideAnchor ? theme.successGreen() : theme.textMuted(), false);
+                if (listOrderFrozen) {
+                    String frozenLabel = "⏸ Frozen";
+                    int fw = font.width(frozenLabel);
+                    g.drawString(font, frozenLabel, panelX + panelW - fw - 10, ty + 4, theme.boostAmber(), false);
+                }
             }
         } else if (currentTab == Tab.WILDCARDS) {
             int bx = panelX + 252;
@@ -461,7 +475,21 @@ public final class PhononScreen extends Screen {
     }
 
     private void renderSoundRowsViewport(GuiGraphics g, PhononTheme theme, int mouseX, int mouseY) {
-        List<DisplayRow> rows = buildRowsForActiveSoundTab();
+        List<DisplayRow> freshRows = buildRowsForActiveSoundTab();
+        List<DisplayRow> rows;
+        if (shouldFreezeLiveRows(mouseX, mouseY)) {
+            if (frozenLiveRows == null || frozenLiveTab != currentTab) {
+                if (!freshRows.isEmpty()) {
+                    frozenLiveRows = List.copyOf(freshRows);
+                    frozenLiveTab = currentTab;
+                }
+            }
+            rows = (frozenLiveRows != null) ? frozenLiveRows : freshRows;
+            listOrderFrozen = (frozenLiveRows != null && !frozenLiveRows.isEmpty());
+        } else {
+            clearFrozenRows();
+            rows = freshRows;
+        }
         int viewH = Math.max(10, listBottom - listTop);
 
         if (rows.isEmpty()) {
@@ -923,7 +951,7 @@ public final class PhononScreen extends Screen {
                 });
         curY += 24;
 
-        g.drawString(font, "Audio-to-Visual Cue Highlights (Fair-Play Audible Range)", x + 2, curY, theme.accent(), false);
+        g.drawString(font, "Visual Cue Highlights (audible Range)", x + 2, curY, theme.accent(), false);
         curY += 12;
 
         for (int i = 0; i < cfg.visualCues.size(); i++) {
@@ -964,7 +992,7 @@ public final class PhononScreen extends Screen {
         }
         curY += 6;
 
-        g.drawString(font, "AFK Raid Passthrough Whitelist (Plays at full volume when unfocused)", x + 2, curY, theme.accent(), false);
+        g.drawString(font, "AFK Passthrough Whitelist (full volume when unfocused)", x + 2, curY, theme.accent(), false);
         curY += 12;
 
         for (int i = 0; i < cfg.raidPassthrough.size(); i++) {
@@ -1391,8 +1419,24 @@ public final class PhononScreen extends Screen {
     public void removed() {
         activeDraggedSlider = null;
         draggingScrollbar = false;
+        clearFrozenRows();
         PhononClient.configManager().saveNow();
         super.removed();
+    }
+
+    private boolean shouldFreezeLiveRows(int mouseX, int mouseY) {
+        if (currentTab != Tab.NEARBY && currentTab != Tab.RECENT) {
+            return false;
+        }
+        boolean hoveringList = mouseX >= (panelX + 4) && mouseX <= (panelX + panelW - 4)
+                && mouseY >= listTop && mouseY <= listBottom;
+        return hoveringList || activeDraggedSlider != null || draggingScrollbar || expandedDrawerKey != null;
+    }
+
+    private void clearFrozenRows() {
+        this.frozenLiveRows = null;
+        this.frozenLiveTab = null;
+        this.listOrderFrozen = false;
     }
 
     @Override
