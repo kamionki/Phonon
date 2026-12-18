@@ -24,7 +24,7 @@ public abstract class AbstractContainerScreenMixin {
     @Shadow
     protected int imageWidth;
 
-    @Inject(method = "render", at = @At("TAIL"))
+    @Inject(method = "renderContents", at = @At("TAIL"))
     private void phonon$renderInventoryButton(GuiGraphics graphics, int mouseX, int mouseY, float partialTick, CallbackInfo ci) {
         if (!PhononClient.isInitialized()) {
             return;
