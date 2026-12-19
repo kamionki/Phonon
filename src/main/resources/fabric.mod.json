@@ -3,7 +3,7 @@
   "id": "phonon",
   "version": "${version}",
   "name": "Phonon",
-  "description": "Advanced client-side sound mixer, wildcard muter, spam throttler, OpenAL >100% volume booster, spatial base anchors, AFK raid passthrough, and fair-play visual audio cues.",
+  "description": "Advanced client-side sound mixer, wildcard muter, spam throttler, OpenAL >100% volume booster, spatial sound anchors, AFK audio passthrough and visual audio cues.",
   "authors": [
     "kamionki"
   ],
